@@ -58,6 +58,26 @@
 \subsubsection{Bicubic $\times 8$ Super-Resolution}
 % Compare the methods and a bicubic baseline using metrics and image crops.
 
+\paragraph{Preliminary DIP results on the penguin image.}
+On DIV2K validation image 0801, I tried DIP for 500 iterations at learning
+rates of $0.003$ and $0.0075$ with seed 42, and ran a 64-channel model for
+2,000 iterations at $0.0075$. In the longer run, the penguin and rocky
+background were blurry at iteration 50. By iteration 400, the penguin's
+outline and the rock texture were much clearer. Later predictions showed
+smaller changes, including more colour around the beak and feet.
+
+At iteration 2,000, DIP scored 23.05 dB PSNR, 0.502 SSIM and 0.504 LPIPS,
+compared with 23.78 dB, 0.576 and 0.636 for bicubic on the same cropped
+reference. DIP therefore had lower perceptual distance but worse pixel and
+structural fidelity. From iteration 400 to 2,000, the low-resolution MSE
+fell from $2.26\times10^{-4}$ to $2.29\times10^{-5}$ while PSNR dropped
+from 23.36 to 23.05 dB. DIP fits the input after downsampling, and at
+$\times 8$ fine textures or small edge shifts can change the
+high-resolution error while having little effect on that objective.
+
+This single-image result should be checked across the validation images
+and against the second method using the same reference crops.
+
 \subsubsection{Impact of Noise Degradation}
 % Specify where noise is added, its distribution, levels, units and clipping.
 % Compare low and high noise levels using the same evaluation protocol.
