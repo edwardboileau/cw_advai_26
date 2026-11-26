@@ -45,14 +45,16 @@ class ImageMetrics:
 
 
 def main() -> None:
+    project_dir = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("prediction", type=Path, nargs="?")
     parser.add_argument("reference", type=Path, nargs="?")
     parser.add_argument("--bicubic", type=int, metavar="IMAGE_ID",
                         help="score an 8× bicubic upscale of a DIV2K validation image")
+    parser.add_argument("--data-dir", type=Path, default=project_dir / "data",
+                        help="DIV2K directory to use with --bicubic")
     args = parser.parse_args()
 
-    project_dir = Path(__file__).resolve().parents[1]
     if args.bicubic is None:
         if args.prediction is None or args.reference is None:
             parser.error("provide both prediction and reference, or use --bicubic IMAGE_ID")
@@ -62,9 +64,8 @@ def main() -> None:
         if args.prediction is not None or args.reference is not None:
             parser.error("--bicubic takes an image ID in place of prediction and reference paths")
         image_id = f"{args.bicubic:04d}"
-        data_dir = project_dir / "data"
-        lr_path = data_dir / "DIV2K_valid_LR_x8" / f"{image_id}x8.png"
-        hr_path = data_dir / "DIV2K_valid_HR" / f"{image_id}.png"
+        lr_path = args.data_dir / "DIV2K_valid_LR_x8" / f"{image_id}x8.png"
+        hr_path = args.data_dir / "DIV2K_valid_HR" / f"{image_id}.png"
         try:
             prediction = load_bicubic_x8(lr_path)
         except FileNotFoundError as exc:

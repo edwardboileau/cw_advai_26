@@ -53,30 +53,73 @@
 % Explain how settings are chosen and how evaluation images are kept separate.
 % Do not optimise reconstruction parameters using evaluation HR targets.
 
+\paragraph{DIP tuning.}
+I used a $512\times512$ crop of DIV2K image 0801 (the penguin) to tune
+DIP for $\times 8$ super-resolution. The matched runs used Adam, seed 42
+and 2,000 iterations. Table~\ref{tab:dip-ablation} shows matched
+comparisons of width, activation and learning rate. ReLU improved all
+three metrics over the original DIP activation, LeakyReLU~\cite{ulyanov2020dip},
+at 128 channels on the 0801, 0802 and 0806 crops. On 0801, widening ReLU
+to 192 channels gave a small PSNR gain and worse LPIPS. At 192 channels,
+LeakyReLU gave the highest SSIM and narrowly exceeded bicubic. At 128
+channels with ReLU, a learning rate of $0.01$ gave the best final scores
+of the three rates tested.
+In a separate full-size penguin comparison, 32 channels ran faster but
+scored worse than 64 channels on all three metrics at step 1,150 with
+matched settings.
+
+\begin{table}[htbp]
+\centering
+\caption{DIP ablation on the 0801 crop at iteration 2,000. All DIP runs
+use Gaussian input perturbation with standard deviation $0.02$.}
+\label{tab:dip-ablation}
+\begin{tabular}{lrrrrr}
+\toprule
+Activation & Channels & Learning rate & PSNR (dB) $\uparrow$ &
+SSIM $\uparrow$ & LPIPS $\downarrow$ \\
+\midrule
+ReLU      & 128 & 0.0100 & 28.549 & 0.7527 & 0.3381 \\
+LeakyReLU & 128 & 0.0100 & 28.180 & 0.7475 & 0.3451 \\
+ReLU      & 192 & 0.0100 & 28.578 & 0.7511 & 0.3584 \\
+LeakyReLU & 192 & 0.0100 & 28.492 & 0.7589 & 0.3689 \\
+ReLU      & 128 & 0.0075 & 28.532 & 0.7420 & 0.3610 \\
+ReLU      & 128 & 0.0125 & 28.256 & 0.7369 & 0.3733 \\
+Bicubic   & --  & --     & 27.565 & 0.7570 & 0.5232 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Input perturbation.}
+In the full-size, 64-channel penguin runs at learning rate
+$0.01$, perturbation with standard deviation $0.02$ reduced visible
+speckling and increased final SSIM from 0.492 to 0.527, while LPIPS rose
+from 0.498 to 0.556. At $0.05$ the reconstruction looked blurrier and
+improved more slowly. The perturbation is applied to DIP's random
+network input during fitting. The degradation experiment below adds
+noise to the observed low-resolution image.
+
+On the 128-channel ReLU penguin crop at learning rate $0.01$,
+perturbation levels $0.015$ and $0.02$ both reached 28.55 dB at iteration
+2,000. The $0.02$ run gave slightly higher SSIM (0.7527 versus 0.7510),
+while $0.015$ gave lower LPIPS (0.3178 versus 0.3381).
+
+In the separate 4,000-step ReLU sweep on the same crop, stronger
+perturbation benefited from a longer fit. Within the $0.05$ run, PSNR
+rose from 28.23 to 29.17 dB and SSIM from 0.746 to 0.776 between steps
+2,000 and 4,000. By step 4,000 it led the ReLU sweep on both metrics,
+while $0.02$ still gave lower LPIPS (0.319 versus 0.358). LeakyReLU
+showed a similar trade-off at step 4,000. The $0.05$ setting improved
+PSNR and SSIM over $0.02$ while LPIPS increased.
+
+I use 128 channels, ReLU, learning rate $0.01$ and perturbation standard
+deviation $0.02$ as the working DIP configuration. The tuning crops
+provide development evidence. The cross-method comparison should assess
+the fixed configuration on additional images.
+
 \subsection{Qualitative and Quantitative Comparison of Methods}
 
-\subsubsection{Bicubic $\times 8$ Super-Resolution}
+\subsubsection{Bicubic \texorpdfstring{$\times 8$}{x8} Super-Resolution}
 % Compare the methods and a bicubic baseline using metrics and image crops.
-
-\paragraph{Preliminary DIP results on the penguin image.}
-On DIV2K validation image 0801, I tried DIP for 500 iterations at learning
-rates of $0.003$ and $0.0075$ with seed 42, and ran a 64-channel model for
-2,000 iterations at $0.0075$. In the longer run, the penguin and rocky
-background were blurry at iteration 50. By iteration 400, the penguin's
-outline and the rock texture were much clearer. Later predictions showed
-smaller changes, including more colour around the beak and feet.
-
-At iteration 2,000, DIP scored 23.05 dB PSNR, 0.502 SSIM and 0.504 LPIPS,
-compared with 23.78 dB, 0.576 and 0.636 for bicubic on the same cropped
-reference. DIP therefore had lower perceptual distance but worse pixel and
-structural fidelity. From iteration 400 to 2,000, the low-resolution MSE
-fell from $2.26\times10^{-4}$ to $2.29\times10^{-5}$ while PSNR dropped
-from 23.36 to 23.05 dB. DIP fits the input after downsampling, and at
-$\times 8$ fine textures or small edge shifts can change the
-high-resolution error while having little effect on that objective.
-
-This single-image result should be checked across the validation images
-and against the second method using the same reference crops.
 
 \subsubsection{Impact of Noise Degradation}
 % Specify where noise is added, its distribution, levels, units and clipping.
@@ -89,9 +132,7 @@ and against the second method using the same reference crops.
 \section{Conclusions}
 % Summarise findings, limitations and possible future work.
 
-% Add BibTeX entries to references.bib and cite them using \cite{citation-key}.
-% Uncomment the following lines after adding your first citation.
-% \bibliographystyle{plain}
-% \bibliography{references}
+\bibliographystyle{plain}
+\bibliography{references}
 
 \end{document}
