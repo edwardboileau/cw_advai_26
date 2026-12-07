@@ -1,0 +1,39 @@
+{
+  "which_model_G": "sr3",
+  "finetune_norm": false,
+  "unet": {
+    "in_channel": 6,
+    "out_channel": 3,
+    "inner_channel": 64,
+    "norm_groups": 16,
+    "channel_multiplier": [
+      1,
+      2,
+      4,
+      8,
+      16
+    ],
+    "attn_res": [],
+    "res_blocks": 1,
+    "dropout": 0
+  },
+  "beta_schedule": {
+    "train": {
+      "schedule": "linear",
+      "n_timestep": 2000,
+      "linear_start": 1e-06,
+      "linear_end": 0.01
+    },
+    "val": {
+      "schedule": "linear",
+      "n_timestep": 2000,
+      "linear_start": 1e-06,
+      "linear_end": 0.01
+    }
+  },
+  "diffusion": {
+    "image_size": 512,
+    "channels": 3,
+    "conditional": true
+  }
+}

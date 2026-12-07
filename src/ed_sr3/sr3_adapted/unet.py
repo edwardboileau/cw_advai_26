@@ -215,10 +215,12 @@ class UNet(nn.Module):
         ])
 
         ups = []
+        self.decoder_stage_starts = []
         for ind in reversed(range(num_mults)):
             is_last = (ind < 1)
             use_attn = (now_res in attn_res)
             channel_mult = inner_channel * channel_mults[ind]
+            self.decoder_stage_starts.append((len(ups), channel_mult))
             for _ in range(0, res_blocks+1):
                 ups.append(ResnetBlocWithAttn(
                     pre_channel+feat_channels.pop(), channel_mult, noise_level_emb_dim=noise_level_channel, norm_groups=norm_groups,
@@ -229,10 +231,19 @@ class UNet(nn.Module):
                 now_res = now_res*2
 
         self.ups = nn.ModuleList(ups)
+        self.lr_projections = nn.ModuleDict()
 
         self.final_conv = Block(pre_channel, default(out_channel, in_channel), groups=norm_groups)
 
+    def enable_decoder_lr_conditioning(self, stages):
+        with torch.random.fork_rng(devices=[]):
+            for index, channels in self.decoder_stage_starts[-stages:]:
+                projection = nn.Conv2d(3, channels, kernel_size=1, bias=False)
+                nn.init.zeros_(projection.weight)
+                self.lr_projections[str(index)] = projection
+
     def forward(self, x, time):
+        lr = x[:, :3] if self.lr_projections else None
         t = self.noise_level_mlp(time) if exists(
             self.noise_level_mlp) else None
 
@@ -250,10 +261,16 @@ class UNet(nn.Module):
             else:
                 x = layer(x)
 
-        for layer in self.ups:
+        for index, layer in enumerate(self.ups):
             if isinstance(layer, ResnetBlocWithAttn):
                 x = layer(torch.cat((x, feats.pop()), dim=1), t)
             else:
                 x = layer(x)
+
+            if lr is not None and str(index) in self.lr_projections:
+                condition = lr
+                if lr.shape[-2:] != x.shape[-2:]:
+                    condition = F.interpolate(lr, size=x.shape[-2:], mode="area")
+                x = x + self.lr_projections[str(index)](condition)
 
         return self.final_conv(x)

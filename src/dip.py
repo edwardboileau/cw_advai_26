@@ -25,18 +25,14 @@ import torch
 from PIL import Image
 from torch.utils.tensorboard import SummaryWriter
 
-from evaluate import ImageMetrics, load_bicubic_x8
+from evaluate import ImageMetrics
+from ed_sr3.sr3 import add_observation_noise, load_crop, rgb_tensor
 from lab2_adapted.skip import skip
 
 def timestamp():
     if device.type == "cuda":
         torch.cuda.synchronize()
     return perf_counter()
-
-def load_image(path):
-    image = Image.open(path).convert("RGB")
-    pixels = np.asarray(image, dtype=np.float32) / 255.0
-    return torch.from_numpy(pixels).permute(2, 0, 1).unsqueeze(0)
 
 #one image or sequence of images side by side. Each image is a tensor shaped [3, H, W] or [1, 3, H, W],
 #with RGB pixel values between 0 and 1. either all titles or no titles please
@@ -85,8 +81,6 @@ if __name__ == "__main__":
         help="directory containing DIV2K_valid_HR and DIV2K_valid_LR_x8",
     )
     parser.add_argument("--lr", type=float, default=0.0075)
-    parser.add_argument("--lr-drop-after", type=int, help="completed steps before lowering the learning rate")
-    parser.add_argument("--lr-after-drop", type=float, help="learning rate for the remaining steps")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--steps", type=int, default=2000)
     parser.add_argument("--channels", type=int, default=32)
@@ -98,12 +92,12 @@ if __name__ == "__main__":
         "--input-noise-std", type=float, default=0.0,
         help="standard deviation of fresh Gaussian noise added to the network input each step",
     )
-    parser.add_argument(
-        "--noise-step-after", type=int, help="completed steps before changing input noise",
-    )
-    parser.add_argument(
-        "--noise-std-after-step", type=float, help="input noise standard deviation for remaining steps",
-    )
+    parser.add_argument("--crop", type=int, nargs=2, metavar=("X", "Y"),
+                        help="LR crop origin at the requested scale")
+    parser.add_argument("--crop-size", type=int, default=512, help="HR crop size when using --crop")
+    parser.add_argument("--scale", type=int, choices=(8, 16), default=8)
+    parser.add_argument("--lr-noise-sigma", type=float, default=0, help="observation noise in 0–255 units")
+    parser.add_argument("--lr-noise-seed", type=int, default=0)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--detach", action="store_true", help="run in a detached tmux session")
@@ -112,21 +106,10 @@ if __name__ == "__main__":
         parser.error("--steps and --channels must be positive")
     if not math.isfinite(args.input_noise_std) or args.input_noise_std < 0:
         parser.error("--input-noise-std must be finite and non-negative")
-    if (args.noise_step_after is None) != (args.noise_std_after_step is None):
-        parser.error("--noise-step-after and --noise-std-after-step must be supplied together")
-    if args.noise_step_after is not None:
-        if not 1 <= args.noise_step_after < args.steps:
-            parser.error("--noise-step-after must be between 1 and steps minus 1")
-        if not math.isfinite(args.noise_std_after_step) or args.noise_std_after_step < 0:
-            parser.error("--noise-std-after-step must be finite and non-negative")
-    if (args.lr_drop_after is None) != (args.lr_after_drop is None):
-        parser.error("--lr-drop-after and --lr-after-drop must be supplied together")
-    if args.lr_drop_after is not None:
-        if not 1 <= args.lr_drop_after < args.steps:
-            parser.error("--lr-drop-after must be between 1 and steps minus 1")
-        if not math.isfinite(args.lr_after_drop) or not 0 < args.lr_after_drop < args.lr:
-            parser.error("--lr-after-drop must be positive, finite, and below --lr")
-
+    if not math.isfinite(args.lr_noise_sigma) or args.lr_noise_sigma < 0:
+        parser.error("--lr-noise-sigma must be finite and nonnegative")
+    if args.crop and (args.crop_size < 64 or args.crop_size % 32):
+        parser.error("--crop-size must be a multiple of 32 and at least 64")
     if args.detach:
         # A dedicated tmux server inherits the launching terminal's environment.
         session = f"dip-{args.image_id:04d}-{os.getpid()}"
@@ -152,16 +135,26 @@ if __name__ == "__main__":
         print(shlex.join([*tmux, "attach", "-t", session]))
         sys.exit(0)
 
+    image_id = f"{args.image_id:04d}"
     output_dir = args.output_dir
     if output_dir is None:
-        root = project_dir / "outputs" / "dip"
+        root = project_dir / "outputs" / "dip" / image_id
+        root.mkdir(parents=True, exist_ok=True)
         run_number = max(
             (int(path.name[4:]) for path in root.glob("run_*")
              if path.name[4:].isdigit()),
             default=0,
         ) + 1
-        output_dir = root / f"run_{run_number:03d}"
-    output_dir.mkdir(parents=True)
+        while True:
+            output_dir = root / f"run_{run_number:03d}"
+            try:
+                output_dir.mkdir()
+            except FileExistsError:
+                run_number += 1
+            else:
+                break
+    else:
+        output_dir.mkdir(parents=True)
     print(f"Saving images to: {output_dir}")
 
     device_name = args.device
@@ -174,13 +167,24 @@ if __name__ == "__main__":
     if args.seed is not None:
         torch.manual_seed(args.seed)
 
-    image_id = f"{args.image_id:04d}"
-    lr_path = args.data_dir / f"DIV2K_valid_LR_x8/{image_id}x8.png"
-    lr_image = load_image(lr_path).to(device)
-    hr_image = load_image(args.data_dir / f"DIV2K_valid_HR/{image_id}.png")
-    hr_height, hr_width = (size * 8 for size in lr_image.shape[-2:])
-    # DIV2K bicubic LR images are generated after cropping HR to a multiple of 8.
-    hr_image = hr_image[..., :hr_height, :hr_width]
+    try:
+        if args.crop:
+            lr, _, hr = load_crop(args.data_dir, image_id, *args.crop, args.scale, args.crop_size)
+        else:
+            with Image.open(args.data_dir / f"DIV2K_valid_LR_x8/{image_id}x8.png") as image:
+                lr = image.convert("RGB")
+            if args.scale == 16:
+                width, height = lr.width // 2, lr.height // 2
+                lr = lr.crop((0, 0, 2 * width, 2 * height))
+                lr = lr.resize((width, height), Image.Resampling.BICUBIC)
+            with Image.open(args.data_dir / f"DIV2K_valid_HR/{image_id}.png") as image:
+                hr = image.convert("RGB").crop((0, 0, lr.width * args.scale, lr.height * args.scale))
+    except (FileNotFoundError, ValueError) as error:
+        parser.error(str(error))
+    lr = add_observation_noise(lr, args.lr_noise_sigma, np.random.default_rng(args.lr_noise_seed))
+    lr_image = rgb_tensor(lr).unsqueeze(0).to(device)
+    hr_image = rgb_tensor(hr).unsqueeze(0)
+    hr_width, hr_height = hr.size
 
     #create the fixed network input image
     fixed_random_noise = torch.rand(1, 32, hr_height, hr_width, device = device) * 0.1
@@ -194,7 +198,7 @@ if __name__ == "__main__":
     plt.savefig(output_dir / "plot.png", dpi=150, bbox_inches="tight") #use this to save images
 
     input_noise_std = args.input_noise_std
-    if input_noise_std > 0 or (args.noise_std_after_step or 0) > 0:
+    if input_noise_std > 0:
         # Reuse the training input on the GPU and keep the fixed copy on the host.
         fixed_random_noise = net_input.to("cpu", copy=True)
         input_noise = torch.empty_like(net_input[:, :1])
@@ -218,36 +222,29 @@ if __name__ == "__main__":
         need1x1_up=True,
     ).to(device)
 
-    learning_rate = args.lr
-    optimizer = torch.optim.Adam(net.parameters(), lr=learning_rate)
-    lr_schedule = (
-        f"Learning rate after {args.lr_drop_after} steps: {args.lr_after_drop}\n"
-        if args.lr_drop_after is not None else ""
-    )
-    noise_schedule = (
-        f"Input noise standard deviation after {args.noise_step_after} steps: "
-        f"{args.noise_std_after_step}\n"
-        if args.noise_step_after is not None else ""
-    )
+    optimizer = torch.optim.Adam(net.parameters(), lr=args.lr)
     num_steps = args.steps
     log_every = 50
     save_every = 200
     metrics = ImageMetrics(device)
     reference_rgb = hr_image[0].permute(1, 2, 0).numpy()
-    bicubic_scores = metrics.score(load_bicubic_x8(lr_path), reference_rgb)
-    print("Bicubic ×8 | " + " | ".join(
+    bicubic = lr.resize(hr.size, Image.Resampling.BICUBIC)
+    bicubic_scores = metrics.score(np.asarray(bicubic, dtype=np.float32) / 255, reference_rgb)
+    print(f"Bicubic ×{args.scale} | " + " | ".join(
         f"{name}: {value:.4f}" for name, value in bicubic_scores.items()
     ))
     run_summary = (
         f"Image: {image_id}\n"
         f"Data directory: {args.data_dir.resolve()}\n"
         f"Learning rate: {args.lr}\n"
-        f"{lr_schedule}"
         f"Seed: {args.seed}\n"
+        f"Scale: {args.scale}\n"
+        f"Crop: {args.crop}\n"
+        f"Observation noise (0–255): {args.lr_noise_sigma}\n"
+        f"Observation noise seed: {args.lr_noise_seed}\n"
         f"Channels: {args.channels}\n"
         f"Hidden activation: {args.activation}\n"
         f"Input noise standard deviation: {args.input_noise_std}\n"
-        f"{noise_schedule}"
         f"Device: {device}\n"
         f"Input shape: {tuple(fixed_random_noise.shape)}\n"
         f"LR shape: {tuple(lr_image.shape)}\n"
@@ -274,16 +271,6 @@ if __name__ == "__main__":
         writer.flush()
 
         for step in range(num_steps):
-            if step == args.noise_step_after:
-                input_noise_std = args.noise_std_after_step
-                if input_noise_std == 0 and args.input_noise_std > 0:
-                    net_input.copy_(fixed_random_noise)
-                print(f"Input noise standard deviation set to {input_noise_std} for step {step + 1} onward.")
-            if step == args.lr_drop_after:
-                learning_rate = args.lr_after_drop
-                for group in optimizer.param_groups:
-                    group["lr"] = learning_rate
-                print(f"Learning rate set to {learning_rate} for step {step + 1} onward.")
             this_step_is_logged = (step + 1) % log_every == 0 or step + 1 == num_steps
             optimizer.zero_grad()
             if this_step_is_logged:
@@ -317,13 +304,18 @@ if __name__ == "__main__":
                 t3 = timestamp()
 
             if this_step_is_logged:
-                prediction = predicted_hr[0].detach().cpu()
+                # Render the updated weights using the same input and batch
+                # statistics while keeping the training buffers untouched.
+                with torch.no_grad():
+                    buffers = {name: buffer.clone() for name, buffer in net.named_buffers()}
+                    prediction = torch.func.functional_call(net, buffers, (net_input,))[0].cpu()
                 image = prediction.permute(1, 2, 0).numpy()
+                render_seconds = timestamp() - t3
                 save_seconds = 0.0
-                if (step + 1) % save_every == 0:
+                if (step + 1) % save_every == 0 or step + 1 == num_steps:
                     prediction_path = output_dir / f"prediction_{step + 1}.png"
                     plt.imsave(prediction_path, image)
-                    save_seconds = timestamp() - t3
+                    save_seconds = timestamp() - t3 - render_seconds
                     writer.add_scalar("Timing/save_png_seconds", save_seconds, step + 1)
                     writer.add_image("Images/prediction", prediction, step + 1)
 
@@ -338,11 +330,11 @@ if __name__ == "__main__":
                     f"Step {step + 1} | Forward: {t1-t0:.3f}s | "
                     f"Downsample + loss: {t2-t1:.3f}s | "
                     f"Backward + update: {t3-t2:.3f}s | "
-                    f"Save: {save_seconds:.3f}s | Loss: {loss.item():.6f}"
+                    f"Render: {render_seconds:.3f}s | Save: {save_seconds:.3f}s | Loss: {loss.item():.6f}"
                 )
                 print(timing)
                 writer.add_scalar("Loss/LR_MSE", loss.item(), step + 1)
-                writer.add_scalar("Training/Learning_rate", learning_rate, step + 1)
+                writer.add_scalar("Training/Learning_rate", args.lr, step + 1)
                 writer.add_scalar("Training/Input_noise_std", input_noise_std, step + 1)
                 writer.add_scalar("Timing/forward_seconds", t1 - t0, step + 1)
                 writer.add_scalar("Timing/downsample_loss_seconds", t2 - t1, step + 1)

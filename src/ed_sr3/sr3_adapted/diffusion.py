@@ -1,7 +1,8 @@
+"""Janspiry SR3 diffusion code, modified for coursework training and logging."""
+
 import math
 import torch
 from torch import device, nn, einsum
-import torch.nn.functional as F
 from inspect import isfunction
 from functools import partial
 import numpy as np
@@ -181,7 +182,7 @@ class GaussianDiffusion(nn.Module):
             shape = x_in
             img = torch.randn(shape, device=device)
             ret_img = img
-            for i in tqdm(reversed(range(0, self.num_timesteps)), desc='sampling loop time step', total=self.num_timesteps):
+            for i in tqdm(reversed(range(0, self.num_timesteps)), desc='sampling loop time step', total=self.num_timesteps, disable=None):
                 img = self.p_sample(img, i)
                 if i % sample_inter == 0:
                     ret_img = torch.cat([ret_img, img], dim=0)
@@ -190,7 +191,7 @@ class GaussianDiffusion(nn.Module):
             shape = x.shape
             img = torch.randn(shape, device=device)
             ret_img = x
-            for i in tqdm(reversed(range(0, self.num_timesteps)), desc='sampling loop time step', total=self.num_timesteps):
+            for i in tqdm(reversed(range(0, self.num_timesteps)), desc='sampling loop time step', total=self.num_timesteps, disable=None):
                 img = self.p_sample(img, i, condition_x=x)
                 if i % sample_inter == 0:
                     ret_img = torch.cat([ret_img, img], dim=0)
@@ -218,9 +219,9 @@ class GaussianDiffusion(nn.Module):
             (1 - continuous_sqrt_alpha_cumprod**2).sqrt() * noise
         )
 
-    def p_losses(self, x_in, noise=None):
+    def _predict_training_noise(self, x_in, noise=None):
         x_start = x_in['HR']
-        [b, c, h, w] = x_start.shape
+        b = x_start.shape[0]
         t = np.random.randint(1, self.num_timesteps + 1)
         continuous_sqrt_alpha_cumprod = torch.FloatTensor(
             np.random.uniform(
@@ -242,8 +243,27 @@ class GaussianDiffusion(nn.Module):
             x_recon = self.denoise_fn(
                 torch.cat([x_in['SR'], x_noisy], dim=1), continuous_sqrt_alpha_cumprod)
 
-        loss = self.loss_func(noise, x_recon)
-        return loss
+        return x_recon, noise, x_noisy, continuous_sqrt_alpha_cumprod
+
+    def p_losses(self, x_in, noise=None):
+        prediction, target, _, _ = self._predict_training_noise(x_in, noise)
+        return self.loss_func(target, prediction)
+
+    def training_losses(self, batch, min_snr_gamma=None):
+        prediction, target, _, signal = self._predict_training_noise(batch)
+        l_pix = self.loss_func(target, prediction) / target.numel()
+        terms = {"l_pix": l_pix}
+        objective = l_pix
+        noise_variance = (1 - signal.square()).clamp_min(0)
+        if min_snr_gamma is not None:
+            error = prediction - target
+            error = error.abs() if self.loss_type == "l1" else error.square()
+            per_image = error.mean(dim=(1, 2, 3))
+            # Noise prediction uses min(SNR, gamma) / SNR.
+            weights = (min_snr_gamma * noise_variance / signal.square()).clamp(max=1)
+            objective = (per_image * weights[:, 0]).mean()
+            terms["min_snr_loss"] = objective
+        return objective, terms
 
     def forward(self, x, *args, **kwargs):
         return self.p_losses(x, *args, **kwargs)
