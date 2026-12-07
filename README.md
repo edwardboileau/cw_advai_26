@@ -1,8 +1,9 @@
 # Advanced Visual AI coursework
 
 Single-image super-resolution on DIV2K with Deep Image Prior (DIP), SR3,
-and DIP-guided diffusion. The [report](report/main.pdf) describes the methods
-and held-out benchmark.
+and DIP-guided diffusion. The [report](2209465.pdf) describes the methods
+and held-out benchmark. The [benchmark gallery](results/benchmark/) contains
+the comparison images.
 
 ## Setup
 

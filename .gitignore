@@ -8,6 +8,10 @@
 *.pt
 *.pth
 
+# Local coursework source and brief
+/report/
+/brief.txt
+
 # Python and Jupyter
 __pycache__/
 .ipynb_checkpoints/
