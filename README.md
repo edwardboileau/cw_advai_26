@@ -2,18 +2,12 @@
 
 Single-image super-resolution on DIV2K with Deep Image Prior (DIP), SR3,
 and DIP-guided diffusion. The [report](report/main.pdf) describes the methods
-and held-out benchmark. All run commands below use the code in [src](src).
-Run them from the coursework repository root.
+and held-out benchmark.
 
 ## Setup
 
-Create a Python 3.11 environment and install the dependencies.
-
-```bash
-conda create -n advai python=3.11 pip
-conda activate advai
-python -m pip install -r requirements.txt
-```
+Python 3.11 with dependencies from [requirements.txt](requirements.txt). Run
+the examples from the repository root.
 
 Download the DIV2K validation HR images and NTIRE 2018 Track 1 bicubic ×8
 LR images from the [DIV2K dataset page](https://data.vision.ee.ethz.ch/cvl/DIV2K/).
@@ -53,13 +47,13 @@ LPIPS run downloads AlexNet weights if they are missing from the PyTorch cache.
 
 ## Try the three methods on the same crop
 
-The examples use held-out image 0824. GPU runs use `--device cuda`. For a
-short CPU smoke test, use `--device cpu`, a 128-pixel HR crop
-(`--crop-size 128` for DIP and `--model-size 128` for SR3 and the hybrid),
-the matching pretrained generator, and fewer DIP steps, DDIM calls and
-hybrid iterations. Use a fresh output directory for each run.
+For a short CPU run on image 0824, use the 128-pixel generator with
+`--model-size 128` and `--crop-size 128` for the matching DIP target.
+Use `--device cpu` and reduce the DIP steps, DDIM calls and hybrid iterations.
 
 ### Deep Image Prior
+
+Fits a randomly initialised network so its downsampled output matches the LR crop.
 
 ```bash
 python src/dip.py --image-id 0824 --crop 62 14 --crop-size 512 --scale 8 \
@@ -70,10 +64,11 @@ python src/dip.py --image-id 0824 --crop 62 14 --crop-size 512 --scale 8 \
 Omit `--crop` to fit the complete image. The example saves
 `outputs/example-dip/prediction_4000.png`, which can serve as the hybrid
 target. The report's clean ×8 hybrid used a separate DIP fit with
-`--lr 0.005` and the same input perturbation of `0.02`. To use that target,
-run DIP again with those settings and choose a fresh output directory.
+`--lr 0.005` and input perturbation `0.02`.
 
 ### SR3 with anchored DDIM
+
+Starts DDIM from a noised bicubic upsample and saves both raw and colour-corrected predictions.
 
 ```bash
 python src/ed_sr3/sr3_fast.py --image-id 0824 --crop 62 14 --scale 8 \
@@ -83,9 +78,10 @@ python src/ed_sr3/sr3_fast.py --image-id 0824 --crop 62 14 --scale 8 \
 ```
 
 The report used the colour-corrected output,
-`prediction_2000_color_corrected.png`. Use `--no-reference` to generate
-predictions when the matching HR image is unavailable. The original
-ancestral sampler uses the same checkpoint and crop. For example:
+`prediction_64_calls_color_corrected.png`. Use `--no-reference` to generate
+predictions without an HR reference.
+
+#### Ancestral SR3
 
 ```bash
 python src/ed_sr3/sr3.py --image-id 0824 --crop 62 14 --scale 8 \
@@ -97,8 +93,7 @@ For complete LR images, see the [tiled inference command](sr3_tiled_opt_in/READM
 
 ### DIP-guided diffusion
 
-Use a DIP PNG from the same observation, crop and scale. Pass its path with
-`--dip-target`.
+Optimises the starting noise of a frozen SR3 model against an aligned DIP prediction.
 
 ```bash
 python src/diip_sr3.py --image-id 0824 --crop 62 14 --scale 8 --model-size 512 \
@@ -128,24 +123,7 @@ without blur.
   `--lr 0.005 --input-noise-std 0.04` for high observation noise. These
   perturbations affect the network input and are independent of LR noise.
 
-## Settings reference
-
-| Entry point | Model and experiment settings |
-| --- | --- |
-| `src/dip.py` | `--steps`, `--lr`, `--seed`, `--channels`, `--activation`, `--input-noise-std`, `--crop-size`. `--detach` runs in tmux. |
-| `src/ed_sr3/sr3_fast.py` | `--model-size`, `--seed`, `--ddim-steps`, `--ddim-anchor-alpha`, `--ddim-eta`. `--steps` overrides the underlying diffusion schedule for debugging. |
-| `src/diip_sr3.py` | `--model-size`, `--calls`, `--iterations`, `--learning-rate`, `--anchor-alpha`, `--blur-sigma`, `--seeds`, `--dip-target`. The first seed is used for optimisation. |
-
-All three accept `--data-dir`, `--image-id`, `--crop`, `--scale`,
-`--lr-noise-sigma`, `--lr-noise-seed`, `--device` and `--output-dir`.
-Both diffusion commands accept `--checkpoint` and `--base-checkpoint`.
-Use `--help` on a command for its full usage and value constraints.
-
 ## Fine-tune SR3
-
-With the training pairs installed, start from the upstream generator.
-The example uses the report's four trainable decoder stages, batch size
-and Min-SNR weighting.
 
 ```bash
 python src/ed_sr3/train_sr3.py --model-size 512 --scale 8 --decoder-only \
@@ -158,9 +136,7 @@ Use `--lr-noise-levels 0 0.02 0.06` to sample the report's noisy training
 observations. This trainer option uses the 0–1 intensity scale.
 `--resume PATH --steps TOTAL` continues a training checkpoint with its
 optimizer state. `--base-checkpoint PATH` locates the original generator
-when resuming if it has moved. Use `--val-every`, `--val-images` and
-`--val-steps` for optional sampling validation, and `--log-every` and
-`--save-every` to control logging and checkpoint frequency.
+when resuming if it has moved.
 
 ## Evaluate and export
 
@@ -169,11 +145,6 @@ python src/evaluate.py PREDICTION.png MATCHING_HR_CROP.png
 python src/export_result.py outputs/example-sr3
 tensorboard --logdir outputs
 ```
-
-The model scripts score the aligned HR crop automatically when an HR reference
-is used. The standalone evaluator expects images with the same dimensions.
-The exporter creates a comparison image and run metadata. TensorBoard shows
-training and inference metrics.
 
 ## Source attribution
 
