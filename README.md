@@ -89,7 +89,7 @@ python src/ed_sr3/sr3.py --image-id 0824 --crop 62 14 --scale 8 \
   --device cuda --output-dir outputs/example-ancestral
 ```
 
-For complete LR images, see the [tiled inference command](sr3_tiled_opt_in/README.md).
+For complete LR images, see the [tiled inference command](sr3_tiled/README.md).
 
 ### DIP-guided diffusion
 
